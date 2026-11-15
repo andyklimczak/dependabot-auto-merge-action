@@ -1,0 +1,68 @@
+name: Dependabot Auto Merge
+description: Approve verified Dependabot updates and enable auto-merge behind required CI checks.
+author: Andy Klimczak
+branding:
+  icon: git-pull-request
+  color: purple
+
+inputs:
+  token:
+    description: PAT or GitHub App token with contents and pull-request write access.
+    required: true
+  max-update-type:
+    description: 'Cumulative update limit: none, patch, minor (patch + minor), or major (all).'
+    default: minor
+  merge-method:
+    description: 'Merge method: squash, merge, or rebase.'
+    default: squash
+  approve:
+    description: 'Automatically approve eligible updates: true or false.'
+    default: 'true'
+  dry-run:
+    description: 'Validate and report the decision without approving, merging, or disabling auto-merge.'
+    default: 'false'
+
+outputs:
+  outcome:
+    description: 'Result: enabled, disabled, unchanged, dry-run, or skipped.'
+    value: ${{ steps.apply.outputs.outcome || steps.preflight.outputs.outcome }}
+  update-type:
+    description: 'Highest update type in the PR: patch, minor, major, or unknown.'
+    value: ${{ steps.apply.outputs.update-type }}
+  reason:
+    description: Explanation of the decision.
+    value: ${{ steps.apply.outputs.reason || steps.preflight.outputs.reason }}
+
+runs:
+  using: composite
+  steps:
+    - name: Validate inputs and PR context
+      id: preflight
+      shell: bash
+      run: node "$GITHUB_ACTION_PATH/src/preflight.mjs"
+      env:
+        AUTOMERGE_TOKEN: ${{ inputs.token }}
+        AUTOMERGE_MAX_UPDATE_TYPE: ${{ inputs.max-update-type }}
+        AUTOMERGE_MERGE_METHOD: ${{ inputs.merge-method }}
+        AUTOMERGE_APPROVE: ${{ inputs.approve }}
+        AUTOMERGE_DRY_RUN: ${{ inputs.dry-run }}
+
+    - name: Verify Dependabot metadata and signed commits
+      if: steps.preflight.outputs.eligible == 'true'
+      id: metadata
+      uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3
+      with:
+        github-token: ${{ inputs.token }}
+
+    - name: Apply auto-merge policy
+      if: steps.preflight.outputs.eligible == 'true'
+      id: apply
+      shell: bash
+      run: node "$GITHUB_ACTION_PATH/src/apply.mjs"
+      env:
+        AUTOMERGE_TOKEN: ${{ inputs.token }}
+        AUTOMERGE_MAX_UPDATE_TYPE: ${{ inputs.max-update-type }}
+        AUTOMERGE_MERGE_METHOD: ${{ inputs.merge-method }}
+        AUTOMERGE_APPROVE: ${{ inputs.approve }}
+        AUTOMERGE_DRY_RUN: ${{ inputs.dry-run }}
+        AUTOMERGE_UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}

@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        node: [22, 24, 26]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm run check
+
+  action-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Non-PR events safely skip without a secret or privileged API calls
+        id: action
+        uses: ./
+        with:
+          token: ''
+      - name: Verify safe skip
+        env:
+          OUTCOME: ${{ steps.action.outputs.outcome }}
+        run: test "$OUTCOME" = skipped
+
+  validate:
+    if: always()
+    needs: [test, action-smoke]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all tests
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+          SMOKE_RESULT: ${{ needs.action-smoke.result }}
+        run: test "$TEST_RESULT" = success && test "$SMOKE_RESULT" = success

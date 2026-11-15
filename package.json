@@ -1,0 +1,13 @@
+{
+  "name": "dependabot-auto-merge-action",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A dependency-free, guarded Dependabot auto-merge action.",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check src/policy.mjs && node --check src/runtime.mjs && node --check src/automerge.mjs && node --check src/preflight.mjs && node --check src/apply.mjs && npm test"
+  }
+}
