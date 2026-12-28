@@ -39,15 +39,17 @@ export function eventDecision(env, event) {
 }
 
 export function liveDecision(repository, pr, event, repoName) {
-  if (repository.isArchived || !pr || pr.state !== 'OPEN' || pr.isDraft) return 'The PR is no longer open and eligible.';
-  if (pr.author?.login !== 'dependabot[bot]' || pr.headRepository?.nameWithOwner !== repoName) return 'The live PR identity is not trusted.';
-  if (pr.baseRefName !== repository.defaultBranchRef?.name) return 'The PR no longer targets the default branch.';
-  if (pr.headRefOid !== event.pull_request.head.sha) return 'The PR changed after this event; wait for the new run.';
+  if (repository.archived || !pr || pr.state !== 'open' || pr.draft || !pr.node_id) return 'The PR is no longer open and eligible.';
+  if (pr.user?.login !== 'dependabot[bot]' || pr.head?.repo?.full_name !== repoName) return 'The live PR identity is not trusted.';
+  if (!repository.default_branch || pr.base?.ref !== repository.default_branch) return 'The PR no longer targets the default branch.';
+  if (pr.head.sha !== event.pull_request.head.sha) return 'The PR changed after this event; wait for the new run.';
   return null;
 }
 
-export function hasRequiredChecks(pr, rules = []) {
-  const rule = pr.baseRef?.branchProtectionRule;
-  if (rule?.requiresStatusChecks && rule.requiredStatusCheckContexts?.length > 0) return true;
-  return rules.some(rule => rule.type === 'required_status_checks' && rule.parameters?.required_status_checks?.length > 0);
+export function hasRequiredChecks(branch, rules = []) {
+  const checks = branch?.protection?.required_status_checks;
+  if (branch?.protected && branch.protection?.enabled && checks?.enforcement_level !== 'off' &&
+    (checks?.contexts?.some(Boolean) || checks?.checks?.some(check => Boolean(check.context)))) return true;
+  return rules.some(rule => rule.type === 'required_status_checks' &&
+    rule.parameters?.required_status_checks?.some(check => Boolean(check.context)));
 }

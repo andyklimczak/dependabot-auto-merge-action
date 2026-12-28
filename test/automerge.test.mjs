@@ -14,28 +14,32 @@ function fixture() {
       head: { sha, repo: { full_name: repoName } }, base: { ref: 'main' },
     },
   };
-  const repository = {
-    isArchived: false, autoMergeAllowed: true, mergeCommitAllowed: true,
-    squashMergeAllowed: true, rebaseMergeAllowed: true, defaultBranchRef: { name: 'main' },
-    pullRequest: {
-      id: 'PR_example', state: 'OPEN', isDraft: false, headRefOid: sha, baseRefName: 'main',
-      author: { login: 'dependabot[bot]' }, headRepository: { nameWithOwner: repoName },
-      baseRef: { branchProtectionRule: { requiresStatusChecks: true, requiredStatusCheckContexts: ['validate'] } },
-      autoMergeRequest: null,
-    },
+  const repository = { archived: false, default_branch: 'main' };
+  const pr = {
+    node_id: 'PR_example', state: 'open', draft: false, base: { ref: 'main' },
+    user: { login: 'dependabot[bot]' }, head: { sha, repo: { full_name: repoName } },
+    auto_merge: null,
+  };
+  const branch = {
+    protected: true,
+    protection: { enabled: true, required_status_checks: { contexts: ['validate'], enforcement_level: 'non_admins' } },
   };
   const calls = [];
   const api = {
     async graphql(query, variables) {
       calls.push({ query, variables });
-      return query.startsWith('query') ? { repository } : {};
+      assert.ok(query.startsWith('mutation'), 'the action must not require a privileged GraphQL query');
+      return {};
     },
     async rest(path, method = 'GET', body) {
       calls.push({ path, method, body });
+      if (path === `/repos/${repoName}`) return repository;
+      if (path === `/repos/${repoName}/pulls/12`) return pr;
+      if (path === `/repos/${repoName}/branches/main`) return branch;
       return [];
     },
   };
-  return { api, config: configFromEnv({}), event, repoName, metadata: 'version-update:semver-patch', repository, calls };
+  return { api, config: configFromEnv({}), event, repoName, metadata: 'version-update:semver-patch', repository, pr, branch, calls };
 }
 const writes = f => f.calls.filter(c => c.method === 'POST' || c.query?.startsWith('mutation'));
 
@@ -103,7 +107,7 @@ test('major merging must be explicitly enabled', async () => {
 for (const metadata of ['version-update:semver-major', 'unclassified']) {
   test(`disables a previously enabled auto-merge for ${metadata}`, async () => {
     const f = fixture(); f.metadata = metadata;
-    f.repository.pullRequest.autoMergeRequest = { mergeMethod: 'SQUASH' };
+    f.pr.auto_merge = { merge_method: 'squash' };
     assert.equal((await applyPolicy(f)).outcome, 'disabled');
     assert.equal(writes(f).length, 1);
     assert.ok(writes(f)[0].query.includes('disablePullRequestAutoMerge'));
@@ -111,17 +115,17 @@ for (const metadata of ['version-update:semver-major', 'unclassified']) {
 }
 test('none policy disables auto-merge for every update type', async () => {
   const f = fixture(); f.config.maxUpdateType = 'none';
-  f.repository.pullRequest.autoMergeRequest = { mergeMethod: 'SQUASH' };
+  f.pr.auto_merge = { merge_method: 'squash' };
   assert.equal((await applyPolicy(f)).outcome, 'disabled');
 });
 for (const [name, mutate] of [
-  ['stale head SHA', f => { f.repository.pullRequest.headRefOid = 'b'.repeat(40); }],
-  ['closed PR', f => { f.repository.pullRequest.state = 'CLOSED'; }],
-  ['draft PR', f => { f.repository.pullRequest.isDraft = true; }],
-  ['changed author', f => { f.repository.pullRequest.author.login = 'human'; }],
-  ['changed repository', f => { f.repository.pullRequest.headRepository.nameWithOwner = 'attacker/app'; }],
-  ['changed base', f => { f.repository.pullRequest.baseRefName = 'other'; }],
-  ['archived repository', f => { f.repository.isArchived = true; }],
+  ['stale head SHA', f => { f.pr.head.sha = 'b'.repeat(40); }],
+  ['closed PR', f => { f.pr.state = 'closed'; }],
+  ['draft PR', f => { f.pr.draft = true; }],
+  ['changed author', f => { f.pr.user.login = 'human'; }],
+  ['changed repository', f => { f.pr.head.repo.full_name = 'attacker/app'; }],
+  ['changed base', f => { f.pr.base.ref = 'other'; }],
+  ['archived repository', f => { f.repository.archived = true; }],
 ]) {
   test(`does not mutate a ${name}`, async () => {
     const f = fixture(); mutate(f);
@@ -130,35 +134,42 @@ for (const [name, mutate] of [
   });
 }
 test('refuses to approve or merge when no CI checks are required', async () => {
-  const f = fixture(); f.repository.pullRequest.baseRef = null;
+  const f = fixture(); f.branch.protection.required_status_checks = { contexts: [] };
   await assert.rejects(applyPolicy(f), /required CI/);
   assert.equal(writes(f).length, 0);
 });
 test('supports required checks enforced by active rulesets', async () => {
-  const f = fixture(); f.repository.pullRequest.baseRef = null;
-  f.api.rest = async (path, method = 'GET', body) => {
-    f.calls.push({ path, method, body });
-    return [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'CI' }] } }];
+  const f = fixture(); f.branch.protected = false;
+  const rest = f.api.rest;
+  f.api.rest = async (path, method, body) => {
+    if (path === `/repos/${repoName}/rules/branches/main`) {
+      return [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'CI' }] } }];
+    }
+    return rest(path, method, body);
   };
   assert.equal((await applyPolicy(f)).outcome, 'enabled');
 });
-test('a protection flag without any required check names is insufficient', () => {
-  assert.equal(hasRequiredChecks({ baseRef: { branchProtectionRule: { requiresStatusChecks: true, requiredStatusCheckContexts: [] } } }), false);
+test('recognizes the app-bound check entries exposed by the branch endpoint', () => {
+  const { branch } = fixture();
+  branch.protection.required_status_checks = { contexts: [], checks: [{ context: 'CI', app_id: 15368 }], enforcement_level: 'non_admins' };
+  assert.equal(hasRequiredChecks(branch), true);
+  branch.protection.required_status_checks.enforcement_level = 'off';
+  assert.equal(hasRequiredChecks(branch), false);
 });
 test('disabled repository auto-merge fails before approval', async () => {
-  const f = fixture(); f.repository.autoMergeAllowed = false;
+  const f = fixture(); f.repository.allow_auto_merge = false;
   await assert.rejects(applyPolicy(f), /Allow auto-merge/);
   assert.equal(writes(f).length, 0);
 });
 test('disabled repository merge method fails before approval', async () => {
-  const f = fixture(); f.repository.squashMergeAllowed = false;
+  const f = fixture(); f.repository.allow_squash_merge = false;
   await assert.rejects(applyPolicy(f), /merge method/);
   assert.equal(writes(f).length, 0);
 });
 test('dry-run performs no writes even when auto-merge should be disabled', async () => {
   for (const maximum of ['none', 'major']) {
     const f = fixture(); f.config.dryRun = true; f.config.maxUpdateType = maximum;
-    f.repository.pullRequest.autoMergeRequest = { mergeMethod: 'SQUASH' };
+    f.pr.auto_merge = { merge_method: 'squash' };
     assert.equal((await applyPolicy(f)).outcome, 'dry-run');
     assert.equal(writes(f).length, 0);
   }
@@ -171,19 +182,24 @@ test('approval can be disabled', async () => {
 });
 test('an existing matching auto-merge is idempotent', async () => {
   const f = fixture(); f.config.approve = false;
-  f.repository.pullRequest.autoMergeRequest = { mergeMethod: 'SQUASH' };
+  f.pr.auto_merge = { merge_method: 'squash' };
   assert.equal((await applyPolicy(f)).outcome, 'enabled');
   assert.equal(writes(f).length, 0);
 });
 test('changing merge methods disables the previous request first', async () => {
   const f = fixture(); f.config.approve = false;
-  f.repository.pullRequest.autoMergeRequest = { mergeMethod: 'MERGE' };
+  f.pr.auto_merge = { merge_method: 'merge' };
   await applyPolicy(f);
   assert.ok(writes(f)[0].query.includes('disablePullRequestAutoMerge'));
   assert.ok(writes(f)[1].query.includes('enablePullRequestAutoMerge'));
 });
 test('approval errors prevent auto-merge mutations', async () => {
-  const f = fixture(); f.api.rest = async () => { throw new Error('Approval failed'); };
+  const f = fixture();
+  const rest = f.api.rest;
+  f.api.rest = async (path, method, body) => {
+    if (method === 'POST') throw new Error('Approval failed');
+    return rest(path, method, body);
+  };
   await assert.rejects(applyPolicy(f), /Approval failed/);
   assert.equal(writes(f).length, 0);
 });
