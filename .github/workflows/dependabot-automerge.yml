@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 5
     steps:
       # The trusted workflow needs no checkout and never runs PR code.
-      - uses: andyklimczak/dependabot-auto-merge-action@5366b3363fcd27443f466fbd6d62abff6ca9d5a2 # v1.0.0
+      - uses: andyklimczak/dependabot-auto-merge-action@125348cd14556b17c36f7accbb84224169cf7c84
         with:
           token: ${{ secrets.DEPENDABOT_AUTOMERGE_PAT }}
           max-update-type: minor
